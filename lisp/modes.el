@@ -6,6 +6,10 @@
   :defer t)
 (add-to-list 'auto-mode-alist '("\\.rs\\'" . rust-mode))
 
+(use-package racket-mode
+  :defer t)
+(add-to-list 'auto-mode-alist '("\\.rkt\\'" . racket-mode))
+
 (use-package cargo-mode
   :hook
   (rust-mode . cargo-minor-mode)

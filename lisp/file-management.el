@@ -248,7 +248,8 @@ FILES contains the current file; otherwise prompt for one file."
   :defer nil
   :config
   (dirvish-override-dired-mode)
-  (dirvish-side-follow-mode)
+  (dirvish-side-follow-mode -1)
+  (setq dirvish-side-auto-expand nil)
   (setq dirvish-attributes '(nerd-icons
 			     file-size
 			     ))
@@ -280,6 +281,21 @@ FILES contains the current file; otherwise prompt for one file."
     (or (and my-dirvish-side-dir (not (string-empty-p my-dirvish-side-dir))
              my-dirvish-side-dir)
 	"~"))
+
+  (defun my-dirvish-side-toggle ()
+    (interactive)
+    (if (eq (selected-window) (dirvish-side--session-visible-p))
+        (dirvish-side)
+      (let* ((file buffer-file-name)
+             (dir (file-name-as-directory
+                   (expand-file-name
+                    (if file
+                        (file-name-directory file)
+                      (my-dirvish-side-dir-or-home))))))
+        (dirvish-side dir)
+        (unless (equal (expand-file-name default-directory) dir)
+          (dirvish--find-entry 'find-alternate-file dir))
+        (when file (dired-goto-file file)))))
 
   (defun my-dirvish-side-set-dir ()
     (interactive)

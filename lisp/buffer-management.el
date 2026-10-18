@@ -34,6 +34,7 @@
 	   ("other programs" (or (derived-mode . prog-mode)))
 	   ("shell" (or (mode . ghostel-mode)))	   
            ("orgs" (or (mode . org-mode)))
+           ("racket" (or (mode . racket-mode)))
            ("magit" (or (mode . magit-status-mode)))
 	   )))
 

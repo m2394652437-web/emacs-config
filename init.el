@@ -24,7 +24,7 @@
   (message "No privacy configuration found. "))
 
 ;;启用service 需要 ./setup-service.sh
-
+(add-to-list 'warning-suppress-types '(straight package))
 (require 'startup)
 (require 'keybindings)
 (require 'packages)

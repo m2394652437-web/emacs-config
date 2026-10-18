@@ -24,6 +24,11 @@
 				      ((eq backend 'latex)
 				       (format "\\href{https://arxiv.org/abs/%s}{%s}" id (or desc id)))
 				      (t (or desc id)))))
+(use-package ob-racket
+  :straight
+  (:host github
+   :repo "hasu/emacs-ob-racket"
+   :files ("*.el" "*.rkt")))
 
   (org-babel-do-load-languages
    'org-babel-load-languages
@@ -31,6 +36,7 @@
      (C . t)
      (latex . t)
      (shell . t)
+     (racket . t)
      (emacs-lisp . t)))
   
   (setq org-preview-latex-default-process 'dvisvgm)
@@ -91,13 +97,128 @@
 	  (?- . #("▢–" 0 2 (composition ((2)))))
 	  (?\s . #("▢" 0 1 (composition ((1)))))))
 
-  (setq org-modern-list '((?- . "•") (?+ . "◦") (?* . "▹")))
+  ;; `+' 由下面的 my/org-plus-tree-* 处理：最后一项 └─，其余 ├──
+  (setq org-modern-list '((?- . "•") (?* . "▹")))
   (setq org-modern-block-name t)
   (setq org-modern-keyword t)
   (setq org-src-fontify-natively t)
   )
 
 (setq global-org-modern-mode t)
+
+;; `+' 列表画成树：同级最后一项 └─，其余 ├──，上层还没完的画 │
+(defun my/org-plus-last-item-p ()
+  "当前行的 `+' 项后面没有同级 `+' 项时返回非 nil."
+  (let ((ind (current-indentation)))
+    (save-excursion
+      (catch 'done
+        (while t
+          (forward-line 1)
+          (when (eobp) (throw 'done t))
+          (unless (looking-at-p "[ \t]*$")
+            (let ((i (current-indentation)))
+              (cond ((> i ind))
+                    ((and (= i ind) (looking-at-p "[ \t]*\\+[ \t]"))
+                     (throw 'done nil))
+                    (t (throw 'done t))))))))))
+
+(defun my/org-plus-tree-bullet ()
+  (save-excursion
+    (goto-char (match-beginning 0))
+    `(face nil display ,(if (my/org-plus-last-item-p) "└─" "├─"))))
+
+(defun my/org-plus-ancestors ()
+  "往回找当前行的上层列表项，返回 ((列 . `+'项位置或 nil) ...)，内层在前."
+  (let ((cur (if (looking-at-p "[ \t]*$") most-positive-fixnum
+               (current-indentation)))
+        (n 0) stack)
+    (save-excursion
+      (catch 'done
+        (while (and (> cur 0) (< (setq n (1+ n)) 500) (zerop (forward-line -1)))
+          (unless (looking-at-p "[ \t]*$")
+            (let ((i (current-indentation)))
+              (when (< i cur)
+                (setq cur i)
+                (cond ((looking-at-p "[ \t]*\\+[ \t]")
+                       (push (cons i (point)) stack))
+                      ((looking-at-p "[ \t]*\\([-*]\\|[0-9]+[.)]\\)[ \t]")
+                       (push (cons i nil) stack))
+                      (t (throw 'done nil)))))))))
+    (nreverse stack)))
+
+(defun my/org-plus-draw-rails (bol cols)
+  "在 BOL 这一行的 COLS 列画 │。行太短（如空行）就画在行尾换行符上."
+  (let (tail)
+    (dolist (c (sort cols #'<))
+      (goto-char bol)
+      (let ((col (move-to-column c)))
+        (cond ((and (= col c) (eq (char-after) ?\s))
+               (put-text-property (point) (1+ (point)) 'display "│"))
+              ((eolp)
+               (setq tail (concat tail
+                                  (make-string (- c (max col (+ (current-column) (length tail)))) ?\s)
+                                  "│"))))))
+    (when tail
+      (goto-char bol)
+      (end-of-line)
+      (when (eq (char-after) ?\n)
+        (put-text-property (point) (1+ (point)) 'display (concat tail "\n"))))))
+
+(defun my/org-plus-tree-rails (limit)
+  "把缩进里对应列显示成 │，连起同级的 `+' 项，空行也连.
+从上往下扫一遍，用栈记住上层项，不逐行往回找."
+  (let ((last (make-hash-table)) stack started)
+    (beginning-of-line)
+    (while (< (point) limit)
+      (let ((bol (point))
+            (blank (looking-at-p "[ \t]*$"))
+            (i (current-indentation))
+            cols)
+        (unless started
+          (setq stack (my/org-plus-ancestors) started t))
+        (unless blank
+          (while (and stack (>= (caar stack) i)) (pop stack)))
+        (dolist (e stack)
+          (when-let* ((pos (cdr e)))
+            (unless (gethash pos last)
+              (puthash pos (if (save-excursion (goto-char pos) (my/org-plus-last-item-p))
+                               'yes 'no)
+                       last))
+            (when (eq (gethash pos last) 'no) (push (car e) cols))))
+        (when cols (my/org-plus-draw-rails bol cols))
+        (goto-char bol)
+        (unless blank
+          (cond ((looking-at-p "[ \t]*\\+[ \t]") (push (cons i bol) stack))
+                ((looking-at-p "[ \t]*\\([-*]\\|[0-9]+[.)]\\)[ \t]")
+                 (push (cons i nil) stack))))
+        (unless (zerop (forward-line 1)) (goto-char limit)))))
+  nil)
+
+(defun my/org-plus-tree-extend-region ()
+  "改动一项时，同列表其他行的符号和竖线可能要变，所以整个列表重画."
+  (save-excursion
+    (goto-char font-lock-beg)
+    (skip-chars-backward " \t\n")
+    (when-let* ((item (ignore-errors (org-in-item-p)))
+                (struct (progn (goto-char item) (org-list-struct)))
+                (top (org-list-get-top-point struct))
+                (bottom (org-list-get-bottom-point struct)))
+      (when (or (< top font-lock-beg) (> bottom font-lock-end))
+        (setq font-lock-beg (min top font-lock-beg)
+              font-lock-end (max bottom font-lock-end))
+        t))))
+
+(defun my/org-plus-tree-setup ()
+  (font-lock-add-keywords
+   nil '(("^[ \t]*\\(\\+\\)[ \t]" 1 (my/org-plus-tree-bullet))
+         (my/org-plus-tree-rails))
+   'append)
+  (setq-local font-lock-extra-managed-props
+              (cons 'display font-lock-extra-managed-props))
+  (add-hook 'font-lock-extend-region-functions
+            #'my/org-plus-tree-extend-region nil t))
+
+(add-hook 'org-mode-hook #'my/org-plus-tree-setup)
 ;; end org modern
 
 (use-package org-modern-indent

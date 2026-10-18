@@ -78,12 +78,19 @@ stopping at delimiters and `my-word-stop-chars'."
 
 ;;smart delete region
 (defun delete-word-no-copy ()
-  "Delete backward one step: delimiter/stop-char, or a word.
-Uses the same logic as `C-<left>'."
+  "Delete backward one word or delimiter without copying."
   (interactive)
   (let ((start (point)))
-    (delete-region (save-excursion (my--word-move nil) (point))
-                   start)))
+    (delete-region
+     (save-excursion
+       (save-restriction
+         (when-let* ((char (char-after))
+                     ((or (memq char my-word-stop-chars)
+                          (memq (char-syntax char) '(?\( ?\))))))
+           (narrow-to-region (point-min) (point)))
+         (my--word-move nil)
+         (point)))
+     start)))
 
 (defun smart-delete-spaces-to-word ()
   (interactive)
@@ -175,7 +182,15 @@ Uses the same logic as `C-<left>'."
   (interactive)
   (find-file "~/.emacs.d/lisp/keybindings.el"))
 
-(bind-key "s-a" (lambda () (interactive) (dirvish-side  my-dirvish-side-dir)))
-(bind-key "M-a" (lambda () (interactive) (dirvish-side my-dirvish-side-dir)))
+(bind-key "s-a" #'my-dirvish-side-toggle)
+(bind-key "M-a" #'my-dirvish-side-toggle)
+
+(defun my/eval-and-insert ()
+  "Evaluate the preceding sexp and insert its value at point."
+  (interactive)
+  (with-syntax-table emacs-lisp-mode-syntax-table
+    (eval-last-sexp t)))
+
+(bind-key* "C-x e" #'my/eval-and-insert)
 
 (provide 'keybindings)

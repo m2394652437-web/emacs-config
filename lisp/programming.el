@@ -124,6 +124,17 @@
                                 (mapconcat #'shell-quote-argument cpp-files " ")
                                 " -o main")))))
 
+        
+       ;; ;; Scheme 文件
+       ;; ((string= ext "rkt")
+       ;;  (let ((rkt-files (directory-files dir nil "\\.rkt$")))
+       ;;    (when rkt-files
+       ;;      (setq-local compile-command
+       ;;                  (concat cd-prefix
+       ;;                          "racket "
+       ;;                          (mapconcat #'shell-quote-argument rkt-files " ")
+       ;;                          )))))
+
        ;; Python 文件
        ((string= ext "py")
         (setq-local compile-command
@@ -133,8 +144,10 @@
                              (file-name-nondirectory buffer-file-name)))))))))
 
 
+
 (add-hook 'c-mode-hook 'setup-local-compile-command)
 (add-hook 'c++-mode-hook 'setup-local-compile-command)
+;; (add-hook 'racket-mode-hook 'setup-local-compile-command) 
 (add-hook 'python-mode-hook 'setup-local-compile-command)
 
 
@@ -179,6 +192,10 @@
 	lsp-bridge-enable-auto-import nil
 	lsp-bridge-enable-log nil
 	acm-enable-comment-parse nil
+	;; zls puts full fn signatures in `detail' ("name => fn (...) T");
+	;; a wide menu no longer fits after the cursor and acm-terminal
+	;; pushes it to the right edge of the window.
+	acm-backend-lsp-candidate-max-length 30
 	)
   
   (with-eval-after-load 'lsp-bridge
@@ -207,6 +224,116 @@
     (unless (display-graphic-p)
       (acm-terminal-active))
     (message "acm-terminal enabled (terminal mode)")))
+
+;; lsp-bridge keeps the server's copy of a file in sync via before/after
+;; change hooks, but it (1) drops any change whose after-range equals the
+;; before-range, assuming only text properties changed -- so same-length
+;; edits like `upcase-word' or a same-length `replace-match' never reach the
+;; server -- and (2) sends the after-range text as the replacement for the
+;; whole before-range, which is wrong when Emacs reports a smaller
+;; after-range (e.g. `capitalize-word').  The server's copy then diverges:
+;; diagnostics show up on code that is fine, and completion text edits
+;; computed from the stale copy delete the wrong text.
+(defvar-local my/lsp-bridge--before-change-text nil)
+(defvar-local my/lsp-bridge--before-change-fresh nil
+  "Non-nil until the first after-change following a before-change.")
+
+(defun my/lsp-bridge-record-before-change-text (begin end)
+  (setq my/lsp-bridge--before-change-fresh t)
+  (setq my/lsp-bridge--before-change-text
+        (when (< (- end begin) 4096)
+          (buffer-substring-no-properties begin end))))
+
+(defun my/lsp-bridge-sync-whole-change (orig begin end length)
+  (let ((bb lsp-bridge--before-change-begin-point)
+        (be lsp-bridge--before-change-end-point)
+        (fresh my/lsp-bridge--before-change-fresh))
+    (setq my/lsp-bridge--before-change-fresh nil)
+    ;; Only widen to the before-change range once per before-change; some
+    ;; primitives (e.g. `insert-file-contents' with REPLACE) report several
+    ;; after-changes for one before-change, and the range is stale by then.
+    (if (not (and fresh bb be (<= bb begin) (<= (+ begin length) be)
+                  (<= (+ be (- end begin length)) (point-max))))
+        (funcall orig begin end length)
+      ;; Report the change as covering the whole before-change range.
+      (let* ((new-end (+ be (- end begin length)))
+             (unchanged (and (= new-end be)
+                             my/lsp-bridge--before-change-text
+                             (string= my/lsp-bridge--before-change-text
+                                      (buffer-substring-no-properties bb new-end)))))
+        (if unchanged
+            (funcall orig begin end length)
+          (let ((lsp-bridge--before-change-end-point nil))
+            (funcall orig bb new-end (- be bb))))))))
+
+;; lsp-bridge computes columns with `encode-coding-region' on the buffer
+;; itself.  It also does this from `before-change-functions', and while
+;; `insert-file-contents' with REPLACE (used by reformatter, i.e. zig fmt on
+;; save) is running, encoding a buffer region that spans the gap moves the
+;; gap and scrambles the pending file text: the formatted line comes out
+;; garbled, e.g. "struct { d    overview_select: struct {},".  Encoding a
+;; copy of the line avoids touching the buffer.
+(defun my/lsp-bridge--calculate-column ()
+  "Return the UTF-16 offset of point in the current line."
+  (/ (- (length (encode-coding-string
+                 (buffer-substring-no-properties (line-beginning-position)
+                                                 (min (point) (point-max)))
+                 'utf-16 t))
+        2)
+     2))
+
+(with-eval-after-load 'lsp-bridge
+  (advice-add 'lsp-bridge--calculate-column :override
+              #'my/lsp-bridge--calculate-column)
+  (advice-add 'lsp-bridge-monitor-before-change :after
+              #'my/lsp-bridge-record-before-change-text)
+  (advice-add 'lsp-bridge-monitor-after-change :around
+              #'my/lsp-bridge-sync-whole-change))
+
+;; If any function on `after-change-functions' signals, Emacs sets the whole
+;; buffer-local list to nil: font-lock, tree-sitter and lsp-bridge all stop
+;; tracking edits at once (highlighting and completion "disappear").  Catch
+;; errors in those functions instead, and log them to find the culprit.
+(defun my/change-hook-guard (orig &rest args)
+  "Call ORIG with ARGS; on error log it and return `my/change-hook-failed'."
+  (condition-case err
+      (apply orig args)
+    (error
+     (let ((buf (current-buffer)))
+       (with-current-buffer (get-buffer-create "*change-hook-errors*")
+         (goto-char (point-max))
+         (insert (format "\n==== %s  in %s  this-command=%s  args=%S\n%S\n"
+                         (format-time-string "%F %T") (buffer-name buf)
+                         this-command args err))
+         (insert (with-output-to-string (backtrace)))))
+     (message "Change hook error: %S (see *change-hook-errors*)" err)
+     'my/change-hook-failed)))
+
+(defun my/tree-sitter-change-guard (orig &rest args)
+  ;; A failed incremental update leaves the syntax tree out of sync, so
+  ;; rebuild it from scratch.
+  (when (eq (apply #'my/change-hook-guard orig args) 'my/change-hook-failed)
+    (setq tree-sitter-tree nil)
+    (ignore-errors (tree-sitter--do-parse))))
+
+(with-eval-after-load 'lsp-bridge
+  (advice-add 'lsp-bridge-monitor-after-change :around #'my/change-hook-guard))
+(with-eval-after-load 'tree-sitter
+  (advice-add 'tree-sitter--after-change :around #'my/tree-sitter-change-guard))
+(with-eval-after-load 'jit-lock
+  (advice-add 'jit-lock-after-change :around #'my/change-hook-guard))
+
+(defun my/edit-health ()
+  "Report whether highlighting and lsp-bridge are still wired to this buffer.
+Run it when highlighting or completion suddenly stops."
+  (interactive)
+  (message "change hooks: lsp-bridge=%s tree-sitter=%s jit-lock=%s | tree-sitter-hl=%s | lsp-bridge-mode=%s process=%s"
+           (and (memq 'lsp-bridge-monitor-after-change after-change-functions) t)
+           (and (memq 'tree-sitter--after-change after-change-functions) t)
+           (and (memq 'jit-lock-after-change after-change-functions) t)
+           (bound-and-true-p tree-sitter-hl-mode)
+           (bound-and-true-p lsp-bridge-mode)
+           (and (fboundp 'lsp-bridge-process-live-p) (lsp-bridge-process-live-p))))
 
 ;;end lsp bridge
 
