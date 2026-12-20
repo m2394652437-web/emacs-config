@@ -63,6 +63,10 @@
      (require 'vc-git)
      (require 'recentf))))
 
+;; `preload.pdmp' is built in a temporary directory, which can bake a bogus
+;; path into `recentf-save-file'. Always pin it to the real user file.
+(setq recentf-save-file (expand-file-name "recentf" user-emacs-directory))
+
 ;;; dirvish 侧边栏的辅助命令
 ;; 这些原来写在 (use-package dirvish :config ...) 里面，只要 dirvish 没加载成功，
 ;; keybindings.el 里绑到 my-dirvish-side-toggle 的键就是 void-function。

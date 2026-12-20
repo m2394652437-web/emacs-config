@@ -49,6 +49,8 @@
   (golden-ratio-exclude-buffer-regexp '("*SIDE")))
 
 (use-package ace-window)
+(use-package avy
+  :commands avy-goto-line)
 
 ;;; 补全：vertico + orderless + marginalia + consult
 (use-package vertico

@@ -14,3 +14,4 @@ privacy.el
 /eln-cache/
 /native/org-parser/*.a
 /native/org-parser/*.so
+/native/cjk-tokenizer/*.so

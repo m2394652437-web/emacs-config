@@ -25,8 +25,11 @@
 (declare-function org-previous-visible-heading "org" (arg))
 (declare-function dired-omit-mode "dired-x" (&optional arg))
 (declare-function dired-up-directory "dired" (&optional other-window))
+(declare-function dired-move-to-filename "dired" (&optional raise-error eol))
+(declare-function dirvish-narrow "dirvish-narrow" ())
 (declare-function dirvish-subtree-clear "dirvish" (&optional arg))
 (declare-function dirvish-subtree-toggle "dirvish" (&optional arg))
+(declare-function avy-goto-line "avy" (&optional arg))
 (declare-function password-store-copy "password-store" (&optional entry))
 (declare-function hydra-buffer-menu/body "menus" ())
 (declare-function lsp-bridge-peek "lsp-bridge" ())
@@ -63,13 +66,94 @@
       (message "No number found at cursor"))))
 (bind-key "C-+" #'my/increment-number-at-point)
 
-;;; 智能词移动：遇到分隔符就停在分隔符上
+;;; 智能词移动：遇到分隔符就停在分隔符上，中文按词边界移动（ICU）
 ;; 分隔符既包括括号/\\s( \\s)，也包括这里的 ?. ?\" ?\;
 (defvar my-word-stop-chars '(?. ?\" ?\;))
 
+(defconst my/cjk-tokenizer-module-path
+  (expand-file-name "native/cjk-tokenizer/cjk_tokenizer.so" user-emacs-directory))
+
+(defvar my/cjk-tokenizer--loaded nil)
+
+(defconst my/cjk-char-range
+  "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002ebef")
+
+(declare-function cjk-tokenizer-boundaries "cjk-tokenizer-module" (string))
+
+(defun my/cjk-char-p (ch)
+  "Return non-nil if character CH is a CJK unified ideograph."
+  (and ch
+       (or (<= #x3400 ch #x4dbf)
+           (<= #x4e00 ch #x9fff)
+           (<= #xf900 ch #xfaff)
+           (<= #x20000 ch #x2ebef))))
+
+(defun my/cjk-tokenizer-ensure ()
+  "Load the ICU CJK tokenizer module once, returning non-nil when available."
+  (unless my/cjk-tokenizer--loaded
+    (setq my/cjk-tokenizer--loaded
+          (if (and (fboundp 'module-load)
+                   (file-exists-p my/cjk-tokenizer-module-path))
+              (condition-case nil
+                  (progn
+                    (module-load my/cjk-tokenizer-module-path)
+                    'ok)
+                (error 'unavailable))
+            'unavailable)))
+  (eq my/cjk-tokenizer--loaded 'ok))
+
+(defun my/cjk-region-has-cjk-p (beg end)
+  "Return non-nil if the buffer region BEG..END contains a CJK ideograph."
+  (save-excursion
+    (goto-char beg)
+    (skip-chars-forward (concat "^" my/cjk-char-range) end)
+    (< (point) end)))
+
+(defun my/cjk-word-boundary (orig target fwd)
+  "Find the next (FWD=t) or previous (FWD=nil) CJK word boundary.
+Searches between ORIG and TARGET, returning a buffer position or nil."
+  (when (my/cjk-tokenizer-ensure)
+    (let ((probe (if fwd
+                     (save-excursion
+                       (goto-char orig)
+                       (skip-chars-forward (concat "^" my/cjk-char-range) target)
+                       (and (< (point) target)
+                            (my/cjk-char-p (char-after))
+                            (point)))
+                   (save-excursion
+                     (goto-char orig)
+                     (skip-chars-backward (concat "^" my/cjk-char-range) target)
+                     (and (> (point) target)
+                          (my/cjk-char-p (char-before))
+                          (point))))))
+      (when probe
+        (let* ((run-beg (save-excursion
+                          (goto-char probe)
+                          (skip-chars-backward my/cjk-char-range (max (point-min) (- probe 512)))
+                          (point)))
+               (run-end (save-excursion
+                          (goto-char probe)
+                          (skip-chars-forward my/cjk-char-range (min (point-max) (+ probe 512)))
+                          (point)))
+               (text (buffer-substring-no-properties run-beg run-end))
+               (bounds (cjk-tokenizer-boundaries text))
+               (ref probe)
+               result)
+          (when bounds
+            (if fwd
+                (dolist (b bounds)
+                  (let ((pos (+ run-beg b)))
+                    (when (and (not result) (> pos ref))
+                      (setq result pos))))
+              (dolist (b bounds)
+                (let ((pos (+ run-beg b)))
+                  (when (< pos ref)
+                    (setq result pos)))))
+            result))))))
+
 (defun my--word-move (fwd)
   "Move one step forward (FWD=t) or backward (FWD=nil),
-stopping at delimiters and `my-word-stop-chars'."
+stopping at delimiters, `my-word-stop-chars', and CJK word boundaries."
   (let* ((stop-p (lambda (c) (and c (or (memq c my-word-stop-chars)
                                        (memq (char-syntax c) '(?\( ?\)))))))
          (on-delim (and (not (if fwd (eobp) (bobp)))
@@ -92,8 +176,9 @@ stopping at delimiters and `my-word-stop-chars'."
                          (if fwd
                              (if (re-search-forward regex bound t) (match-beginning 0) bound)
                            (if (re-search-backward regex bound t) (point) bound))))
-                 (target (if fwd (min stop bound) (max stop bound))))
-            (goto-char target)))))))
+                 (target (if fwd (min stop bound) (max stop bound)))
+                 (cjk-target (my/cjk-word-boundary orig target fwd)))
+            (goto-char (or cjk-target target))))))))
 
 ;; 这两个 advice 是"整体替换" right-word/left-word 的实现，故意不调用 ORIG-FUN，
 ;; 因此参数名用 _ORIG-FUN 表明它被忽略。
@@ -111,8 +196,26 @@ stopping at delimiters and `my-word-stop-chars'."
     (dotimes (_ (abs arg))
       (my--word-move rev))))
 
+(defun my--kill-word-advice (orig-fun arg)
+  "Kill ARG words, respecting Chinese word boundaries when crossing CJK text."
+  (let* ((beg (point))
+         (n (or arg 1))
+         (fwd (> n 0))
+         (std-end (save-excursion
+                    (forward-word n)
+                    (point))))
+    (if (and (my/cjk-tokenizer-ensure)
+             (/= beg std-end)
+             (my/cjk-region-has-cjk-p (min beg std-end) (max beg std-end)))
+        (kill-region beg (save-excursion
+                           (dotimes (_ (abs n))
+                             (my--word-move fwd))
+                           (point)))
+      (funcall orig-fun n))))
+
 (advice-add 'right-word :around #'my--right-word-advice)
 (advice-add 'left-word  :around #'my--left-word-advice)
+(advice-add 'kill-word  :around #'my--kill-word-advice)
 
 ;;; 删除
 (defun my/backspace-region ()
@@ -184,12 +287,33 @@ stopping at delimiters and `my-word-stop-chars'."
   (bind-key "C-S-<up>" #'org-previous-visible-heading org-mode-map))
 
 ;;; dirvish
+(defun my/dirvish-jump-down (&optional n)
+  "Jump down N file lines (default 5) in Dirvish/Dired."
+  (interactive "p")
+  (forward-line (* 5 (or n 1)))
+  (when (eobp) (forward-line -1))
+  (dired-move-to-filename))
+
+(defun my/dirvish-jump-up (&optional n)
+  "Jump up N file lines (default 5) in Dirvish/Dired."
+  (interactive "p")
+  (forward-line (* -5 (or n 1)))
+  (when (bobp) (dired-move-to-filename))
+  (or (dired-move-to-filename)
+      (progn
+        (forward-line 1)
+        (dired-move-to-filename))))
+
 (with-eval-after-load 'dirvish
   (bind-key "C-h" #'dired-omit-mode dirvish-mode-map)
   (bind-key "<left>" #'dired-up-directory dirvish-mode-map)
   (bind-key "<right>" #'dired-find-file dirvish-mode-map)
   (bind-key "C-<tab>" #'dirvish-subtree-clear dirvish-mode-map)
-  (bind-key "TAB" #'dirvish-subtree-toggle dirvish-mode-map))
+  (bind-key "TAB" #'dirvish-subtree-toggle dirvish-mode-map)
+  (bind-key "/" #'dirvish-narrow dirvish-mode-map)
+  (bind-key "C-j" #'avy-goto-line dirvish-mode-map)
+  (bind-key "C-<up>" #'my/dirvish-jump-up dirvish-mode-map)
+  (bind-key "C-<down>" #'my/dirvish-jump-down dirvish-mode-map))
 
 ;;; 书签 / 寄存器 / 密码
 (bind-key "C-c m" #'bookmark-set)
@@ -220,6 +344,10 @@ ring (i.e. you jumped into it), otherwise fall back to `xref-go-back'."
 
 (bind-key "<S-f4>" #'my/find-def-return)
 (bind-key "<C-f4>" #'my/find-def-return)
+
+;;; 鼠标侧键（后退 / 前进切换 buffer）
+(bind-key "<mouse-8>" #'previous-buffer)
+(bind-key "<mouse-9>" #'next-buffer)
 
 ;;; 编译 / 宏 / 其它
 (bind-key "<f5>" #'my-compile-comint)

@@ -321,7 +321,7 @@
   (require 'yasnippet))
 ;; end Yasnippet
                       
-(unless (display-graphic-p)
+(unless (or (display-graphic-p) noninteractive (bound-and-true-p my/dumping-emacs))
   (straight-use-package
    '(popon :host nil :repo "https://codeberg.org/akib/emacs-popon.git"))
   (straight-use-package
@@ -419,8 +419,8 @@
     (add-to-list 'lsp-bridge-single-lang-server-mode-list
 		 '(bash-mode . "bash-language-server")))
   
-  ;; if in CLI
-  (unless (display-graphic-p)
+  ;; if in CLI (never load during --batch dump)
+  (unless (or (display-graphic-p) noninteractive (bound-and-true-p my/dumping-emacs))
     (require 'acm-terminal))
   )
 

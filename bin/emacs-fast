@@ -38,6 +38,10 @@ fi
 # Config or native source changed: rebuild snapshot in the background (locked, atomic mv)
 # and use preload.pdmp right now so edits take effect immediately with zero wait.
 lockdir=/tmp/emacs-user-dump.lock
+# Recover from a stale lock left behind by a killed background rebuild.
+if [[ -d $lockdir && -n $(find "$lockdir" -maxdepth 0 -mmin +10 2>/dev/null) ]]; then
+  rmdir "$lockdir" 2>/dev/null || true
+fi
 if mkdir "$lockdir" 2>/dev/null; then
   nohup bash -c '
     trap "rmdir \"$1\"" EXIT
@@ -45,6 +49,10 @@ if mkdir "$lockdir" 2>/dev/null; then
     so="$cfg/native/org-parser/org_parser.so"
     if [[ "$cfg/native/org-parser/parser.rs" -nt "$so" || "$cfg/native/org-parser/shim.c" -nt "$so" ]]; then
       bash "$cfg/native/org-parser/build.sh"
+    fi
+    base="$cfg/.perf-build/lists-build/src"
+    if [[ ! -r "$base/preload.pdmp" || "$base/emacs" -nt "$base/preload.pdmp" ]]; then
+      bash "$cfg/performance/preload.sh" lists
     fi
     bash "$cfg/performance/dump-user.sh" lists
   ' _ "$lockdir" "$cfg" >/tmp/emacs-user-dump.log 2>&1 </dev/null &

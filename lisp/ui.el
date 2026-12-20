@@ -11,6 +11,11 @@
 (defvar nerd-icons-font-family)
 (defvar display-line-numbers-type)
 (defvar pixel-scroll-precision-use-momentum)
+(defvar mouse-yank-at-point)
+(defvar mouse-wheel-scroll-amount)
+(defvar mouse-wheel-progressive-speed)
+(defvar mouse-wheel-follow-mouse)
+(defvar mouse-wheel-tilt-scroll)
 (defvar catppuccin-flavor)
 (declare-function eshell-git-prompt-use-theme "eshell-git-prompt" (theme))
 (declare-function straight-use-package "straight" (package))
@@ -35,6 +40,17 @@
 (pixel-scroll-precision-mode 1)
 (setq pixel-scroll-precision-use-momentum t)
 ;;(pixel-scroll-mode 1)
+
+;;; 鼠标与滚轮（GUI，daemon 下也需提前设好）
+(setq mouse-yank-at-point t
+      mouse-wheel-scroll-amount '(3
+                                  ((shift) . hscroll)
+                                  ((meta))
+                                  ((control meta) . global-text-scale)
+                                  ((control) . text-scale))
+      mouse-wheel-progressive-speed nil
+      mouse-wheel-follow-mouse t
+      mouse-wheel-tilt-scroll t)
 
 (blink-cursor-mode -1)
 (menu-bar-mode -1)
@@ -170,6 +186,31 @@
   :config
   (solaire-global-mode +1))
 
+(defun my/apply-modeline-faces ()
+  "Apply custom modeline and header-line face attributes after theme load."
+  (set-face-attribute 'font-lock-function-name-face nil :weight 'bold)
+  ;; 用 set-face-attribute 而不是 custom-set-faces，避免和 Custom 管理的
+  ;; custom.el 互相覆盖。
+  (set-face-attribute 'mode-line nil
+                      :box nil :underline nil
+                      :background 'unspecified
+                      :foreground "#BDBDBD"
+                      :weight 'bold)
+  (set-face-attribute 'mode-line-inactive nil
+                      :box nil :underline nil
+                      :background 'unspecified
+                      :foreground "#BDBDBD"
+                      :weight 'bold)
+  (set-face-attribute 'mode-line-buffer-id nil
+                      :foreground "violet"
+                      :weight 'bold)
+  (set-face-attribute 'header-line nil
+                      :background "#626262"
+                      :foreground 'unspecified)
+  (set-face-attribute 'header-line-inactive nil
+                      :background "#323233"
+                      :foreground 'unspecified))
+
 (defun my/apply-startup-theme (&optional _frame)
   (when (memq #'my/apply-startup-theme after-make-frame-functions)
     (remove-hook 'after-make-frame-functions #'my/apply-startup-theme)
@@ -184,35 +225,13 @@
     ;;(load-theme 'manoj-dark t)
     ;;(load-theme 'leuven-dark t)
 
-    (set-face-attribute 'font-lock-function-name-face nil :weight 'bold)
-
-    ;;; mode line
-    ;; 用 set-face-attribute 而不是 custom-set-faces，避免和 Custom 管理的
-    ;; custom.el 互相覆盖。
-    (set-face-attribute 'mode-line nil
-                        :box nil :underline nil
-                        :background 'unspecified
-                        :foreground "#BDBDBD"
-                        :weight 'bold)
-    (set-face-attribute 'mode-line-inactive nil
-                        :box nil :underline nil
-                        :background 'unspecified
-                        :foreground "#BDBDBD"
-                        :weight 'bold)
-    (set-face-attribute 'mode-line-buffer-id nil
-                        :foreground "violet"
-                        :weight 'bold)
-    (set-face-attribute 'header-line nil
-                        :background "#626262"
-                        :foreground 'unspecified)
-    (set-face-attribute 'header-line-inactive nil
-                        :background "#323233"
-                        :foreground 'unspecified)))
+    (my/apply-modeline-faces)))
 
 (add-hook 'after-make-frame-functions #'my/apply-startup-theme)
-(if (daemonp)
-    (run-with-idle-timer 0.2 nil #'my/apply-startup-theme)
-  (my/apply-startup-theme))
+(unless (or noninteractive (bound-and-true-p my/dumping-emacs))
+  (if (daemonp)
+      (run-with-idle-timer 0.2 nil #'my/apply-startup-theme)
+    (my/apply-startup-theme)))
 
 ;; Apply the font once, after the theme has initialized the default face.
 (my/set-font)
