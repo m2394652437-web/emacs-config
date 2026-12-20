@@ -54,7 +54,10 @@
 
 ;;; 补全：vertico + orderless + marginalia + consult
 (use-package vertico
-  :hook (after-init . vertico-mode))
+  :hook (after-init . vertico-mode)
+  :config
+  (require 'vertico-mouse)
+  (vertico-mouse-mode 1))
 (setq vertico-count 6)
 
 (use-package orderless

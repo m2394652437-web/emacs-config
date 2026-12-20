@@ -304,10 +304,17 @@ stopping at delimiters, `my-word-stop-chars', and CJK word boundaries."
         (forward-line 1)
         (dired-move-to-filename))))
 
+(defun my/dirvish-mouse-find-file (event)
+  "Open the clicked entry in Dirvish/side menu without splitting a window."
+  (interactive "e")
+  (mouse-set-point event)
+  (dired-find-file))
+
 (with-eval-after-load 'dirvish
   (bind-key "C-h" #'dired-omit-mode dirvish-mode-map)
   (bind-key "<left>" #'dired-up-directory dirvish-mode-map)
   (bind-key "<right>" #'dired-find-file dirvish-mode-map)
+  (bind-key "<mouse-2>" #'my/dirvish-mouse-find-file dirvish-mode-map)
   (bind-key "C-<tab>" #'dirvish-subtree-clear dirvish-mode-map)
   (bind-key "TAB" #'dirvish-subtree-toggle dirvish-mode-map)
   (bind-key "/" #'dirvish-narrow dirvish-mode-map)
@@ -376,6 +383,14 @@ ring (i.e. you jumped into it), otherwise fall back to `xref-go-back'."
 
 ;;; minibuffer
 (define-key minibuffer-local-map (kbd "C-c C-e") #'embark-export-write)
+
+(defun my/password-store-copy-recursive ()
+  "Run `password-store-copy' even from inside an active minibuffer."
+  (interactive)
+  (let ((enable-recursive-minibuffers t))
+    (call-interactively #'password-store-copy)))
+
+(define-key minibuffer-local-map (kbd "M-p") #'my/password-store-copy-recursive)
 
 (defun my/minibuffer-maybe-close (&optional _frame)
   "Abort the active minibuffer when focus leaves it for a normal window."
