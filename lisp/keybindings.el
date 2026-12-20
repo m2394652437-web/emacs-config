@@ -377,6 +377,29 @@ ring (i.e. you jumped into it), otherwise fall back to `xref-go-back'."
 ;;; minibuffer
 (define-key minibuffer-local-map (kbd "C-c C-e") #'embark-export-write)
 
+(defun my/minibuffer-maybe-close (&optional _frame)
+  "Abort the active minibuffer when focus leaves it for a normal window."
+  (when-let* ((mb-win (active-minibuffer-window)))
+    (when (and (> (recursion-depth) 0)
+               (not (eq (selected-window) mb-win))
+               (not (minibufferp))
+               (not (derived-mode-p 'completion-list-mode 'embark-collect-mode)))
+      ;; Defer so transient `with-selected-window' calls (e.g. consult preview)
+      ;; and window selection itself finish before we abort.
+      (run-at-time
+       0 nil
+       (lambda (win)
+         (when (and (window-live-p win)
+                    (eq win (active-minibuffer-window))
+                    (> (recursion-depth) 0)
+                    (not (eq (selected-window) win))
+                    (not (minibufferp))
+                    (not (derived-mode-p 'completion-list-mode 'embark-collect-mode)))
+           (abort-minibuffers)))
+       mb-win))))
+
+(add-hook 'window-selection-change-functions #'my/minibuffer-maybe-close)
+
 ;;; 打开配置本身
 (defun open-init-file()
   "Open init.el."

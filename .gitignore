@@ -7,11 +7,29 @@
 privacy.el
 /auto-saves/
 
-/.cache/org-latex/
-
+/.cache/
 /.perf-build/
-
 /eln-cache/
+/elpa/
+/straight/
 /native/org-parser/*.a
 /native/org-parser/*.so
 /native/cjk-tokenizer/*.so
+**/__pycache__/
+
+# Emacs runtime & state files
+/.mc-lists.el
+/.org-id-locations
+/bookmarks
+/custom.el
+/dirvish/
+/eshell/
+/ido.last
+/network-security.data
+/org-roam.db
+/pinned-files.eld
+/projectile-bookmarks.eld
+/projects
+/recentf
+/tramp
+/transient/
