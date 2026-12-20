@@ -1,0 +1,440 @@
+--- /home/mm/.emacs.d/.perf-build/emacs-31.1/src/lread.c	2026-07-07 20:37:39.000000000 +0800
++++ /home/mm/.emacs.d/.perf-build/lists-build/src/lread.c	2026-12-20 15:21:44.750981358 +0800
+@@ -27,6 +27,9 @@
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #include <sys/file.h>
++#if defined __linux__ || defined __unix__
++#include <dirent.h>
++#endif
+ #include <errno.h>
+ #include <locale.h>
+ #include <math.h>
+@@ -211,6 +214,11 @@
+   /* Lookahead bytes, in reverse order.  Keep these here because it is
+      not portable to ungetc more than one byte at a time.  */
+   unsigned char buf[MAX_MULTIBYTE_LENGTH - 1];
++
++  /* Optional in-memory buffer for lock-free reading of regular files.  */
++  unsigned char *mem_base;
++  unsigned char *mem_cur;
++  unsigned char *mem_end;
+ } *infile;
+ 
+ /* For use within read-from-string (this reader is non-reentrant!!)  */
+@@ -532,6 +540,20 @@
+ {
+   if (from_file_p (source))
+     {
++      if (infile->mem_base)
++        {
++          ptrdiff_t delta = n - infile->lookahead;
++          ptrdiff_t rem = infile->mem_end - infile->mem_cur;
++          ptrdiff_t off = infile->mem_cur - infile->mem_base;
++          if (delta < 0 && -delta > off)
++            infile->mem_cur = infile->mem_base;
++          else if (delta > rem)
++            infile->mem_cur = infile->mem_end;
++          else
++            infile->mem_cur += delta;
++          infile->lookahead = 0;
++          return;
++        }
+       block_input ();		/* FIXME: Not sure if it's needed.  */
+       file_seek (infile->stream, n - infile->lookahead, SEEK_CUR);
+       unblock_input ();
+@@ -556,6 +578,12 @@
+ {
+   if (from_file_p (source))
+     {
++      if (infile->mem_base)
++        {
++          infile->mem_cur = infile->mem_end;
++          infile->lookahead = 0;
++          return;
++        }
+       block_input ();		/* FIXME: Not sure if it's needed.  */
+       file_seek (infile->stream, 0, SEEK_END);
+       unblock_input ();
+@@ -572,6 +600,9 @@
+   if (infile->lookahead)
+     return infile->buf[--infile->lookahead];
+ 
++  if (infile->mem_base)
++    return infile->mem_cur < infile->mem_end ? *infile->mem_cur++ : -1;
++
+   int c;
+   file_stream instream = infile->stream;
+ 
+@@ -580,7 +611,11 @@
+ #if !defined USE_ANDROID_ASSETS
+ 
+   /* Interrupted reads have been observed while reading over the network.  */
++#if defined __GLIBC__ && defined _POSIX_THREAD_SAFE_FUNCTIONS
++  while ((c = getc_unlocked (instream)) == EOF && errno == EINTR && ferror (instream))
++#else
+   while ((c = getc (instream)) == EOF && errno == EINTR && ferror (instream))
++#endif
+     {
+       unblock_input ();
+       maybe_quit ();
+@@ -1005,7 +1040,10 @@
+ {
+   struct infile *prev_infile = arg;
+   eassert (infile && infile != prev_infile);
+-  file_stream_close (infile->stream);
++  if (infile->mem_base)
++    xfree (infile->mem_base);
++  else
++    file_stream_close (infile->stream);
+   infile = prev_infile;
+ }
+ 
+@@ -1434,7 +1472,7 @@
+       stream = emacs_fopen (SSDATA (efound), fmode);
+ #else
+ #if !defined USE_ANDROID_ASSETS
+-      stream = emacs_fdopen (fd, fmode);
++      stream = file_stream_invalid;
+ #else
+       /* Android systems use special file descriptors which can point
+ 	 into compressed data and double as file streams.  FMODE is
+@@ -1448,6 +1486,9 @@
+   /* Declare here rather than inside the else-part because the storage
+      might be accessed by the unbind_to call below.  */
+   struct infile input;
++  input.mem_base = NULL;
++  input.mem_cur = NULL;
++  input.mem_end = NULL;
+ 
+   if (is_module || is_native_elisp)
+     {
+@@ -1461,7 +1502,50 @@
+     }
+   else
+     {
+-      if (!file_stream_valid_p (stream))
++#if (defined __linux__ || defined __unix__) && !defined USE_ANDROID_ASSETS
++      if (lread_fd_p)
++        {
++          struct stat st;
++          if (sys_fstat (fd, &st) == 0 && S_ISREG (st.st_mode)
++              && st.st_size > 0 && st.st_size <= 8 * 1024 * 1024)
++            {
++              size_t total = (size_t) st.st_size;
++              unsigned char *buf = xmalloc (total);
++              size_t got = 0;
++              bool ok = true;
++              while (got < total)
++                {
++                  ssize_t n = emacs_read (fd, buf + got, total - got);
++                  if (n < 0)
++                    {
++                      if (errno == EINTR)
++                        continue;
++                      ok = false;
++                      break;
++                    }
++                  if (n == 0)
++                    break;
++                  got += (size_t) n;
++                }
++              if (ok)
++                {
++                  input.mem_base = buf;
++                  input.mem_cur = buf;
++                  input.mem_end = buf + got;
++                  lread_close (fd);
++                }
++              else
++                xfree (buf);
++            }
++          if (!input.mem_base)
++            {
++              stream = emacs_fdopen (fd, fmode);
++              if (stream)
++                setvbuf (stream, NULL, _IOFBF, 65536);
++            }
++        }
++#endif
++      if (!input.mem_base && !file_stream_valid_p (stream))
+         report_file_error ("Opening stdio stream", file);
+       set_unwind_protect_ptr (fd_index, close_infile_unwind, infile);
+       input.stream = stream;
+@@ -1752,6 +1836,206 @@
+    to that directory in *PLATFORM instead of a file descriptor; in
+    that case, value is -3.  */
+ 
++#if defined __linux__ || defined __unix__
++#define OPENP_DIR_CACHE_SIZE 512
++#define OPENP_DIR_MAX_ENTRIES 8192
++
++struct openp_dir_entry
++{
++  char *path;
++  size_t path_len;
++  uint64_t path_hash;
++  dev_t dev;
++  ino_t ino;
++  struct timespec mtime;
++  uint64_t *hashes;
++  size_t cap;
++  bool valid;
++};
++
++static struct openp_dir_entry openp_dir_cache[OPENP_DIR_CACHE_SIZE];
++
++static inline uint64_t
++openp_fnv1a_update (uint64_t h, const char *s, size_t n)
++{
++  for (size_t i = 0; i < n; i++)
++    {
++      h ^= (unsigned char) s[i];
++      h *= 1099511628211ULL;
++    }
++  return h;
++}
++
++static inline uint64_t
++openp_fnv1a_finish (uint64_t h)
++{
++  return h ? h : 1;
++}
++
++static inline uint64_t
++openp_fnv1a (const char *s, size_t n)
++{
++  return openp_fnv1a_finish (openp_fnv1a_update (14695981039346656037ULL, s, n));
++}
++
++static inline bool
++openp_hash_contains (const uint64_t *table, size_t cap, uint64_t h)
++{
++  size_t mask = cap - 1;
++  size_t idx = h & mask;
++  while (table[idx])
++    {
++      if (table[idx] == h)
++        return true;
++      idx = (idx + 1) & mask;
++    }
++  return false;
++}
++
++static void
++openp_dir_entry_clear (struct openp_dir_entry *e)
++{
++  xfree (e->path);
++  xfree (e->hashes);
++  e->path = NULL;
++  e->hashes = NULL;
++  e->path_len = 0;
++  e->cap = 0;
++  e->valid = false;
++}
++
++/* Return false only when DIR is a verified local directory whose current
++   mtime-checked listing contains none of BASE concatenated with SUFFIXES.
++   Return true on any error, handler-like path, or possible match.  */
++static bool
++openp_dir_may_contain (Lisp_Object dir, Lisp_Object base, Lisp_Object suffixes)
++{
++  if (!NILP (Vpurify_flag))
++    return true;
++  if (!STRINGP (dir) || STRING_MULTIBYTE (dir) || STRING_MULTIBYTE (base))
++    return true;
++
++  const char *ds = SSDATA (dir);
++  ptrdiff_t dlen = SBYTES (dir);
++  const char *bs = SSDATA (base);
++  ptrdiff_t blen = SBYTES (base);
++
++  if (dlen <= 0 || dlen >= 4096 || ds[0] != '/' || ds[1] == ':'
++      || memchr (ds, ':', dlen) || memchr (ds, '\0', dlen))
++    return true;
++  if (blen <= 0 || blen >= 256 || bs[0] == '~'
++      || memchr (bs, '/', blen) || memchr (bs, ':', blen)
++      || memchr (bs, '\0', blen))
++    return true;
++  if (blen == 1 && bs[0] == '.')
++    return true;
++  if (blen == 2 && bs[0] == '.' && bs[1] == '.')
++    return true;
++
++  /* Reject non-ASCII or path-containing suffixes up front.  */
++  for (Lisp_Object t = suffixes; CONSP (t); t = XCDR (t))
++    {
++      Lisp_Object sfx = XCAR (t);
++      if (!STRINGP (sfx) || STRING_MULTIBYTE (sfx)
++          || memchr (SSDATA (sfx), '/', SBYTES (sfx)))
++        return true;
++    }
++
++  struct stat dst;
++  if (stat (ds, &dst) != 0 || !S_ISDIR (dst.st_mode))
++    return true;
++
++  struct timespec mtime = get_stat_mtime (&dst);
++  uint64_t dh = openp_fnv1a (ds, dlen);
++  struct openp_dir_entry *e = &openp_dir_cache[dh & (OPENP_DIR_CACHE_SIZE - 1)];
++
++  if (!e->valid
++      || e->path_len != (size_t) dlen
++      || e->path_hash != dh
++      || memcmp (e->path, ds, dlen) != 0
++      || e->dev != dst.st_dev
++      || e->ino != dst.st_ino
++      || timespec_cmp (e->mtime, mtime) != 0)
++    {
++      DIR *dp = opendir (ds);
++      if (!dp)
++        return true;
++
++      size_t tmp_cap = 64, count = 0;
++      uint64_t *tmp = xmalloc (tmp_cap * sizeof *tmp);
++      bool overflow = false;
++      struct dirent *de;
++
++      while ((de = readdir (dp)) != NULL)
++        {
++          const char *name = de->d_name;
++          if (name[0] == '.' && (name[1] == '\0'
++                                 || (name[1] == '.' && name[2] == '\0')))
++            continue;
++          if (count >= OPENP_DIR_MAX_ENTRIES)
++            {
++              overflow = true;
++              break;
++            }
++          if (count == tmp_cap)
++            {
++              tmp_cap *= 2;
++              tmp = xrealloc (tmp, tmp_cap * sizeof *tmp);
++            }
++          tmp[count++] = openp_fnv1a (name, strlen (name));
++        }
++      closedir (dp);
++
++      if (overflow)
++        {
++          xfree (tmp);
++          return true;
++        }
++
++      size_t cap = 16;
++      while (cap < count * 2)
++        cap *= 2;
++      uint64_t *table = xzalloc (cap * sizeof *table);
++      size_t mask = cap - 1;
++      for (size_t i = 0; i < count; i++)
++        {
++          size_t idx = tmp[i] & mask;
++          while (table[idx])
++            idx = (idx + 1) & mask;
++          table[idx] = tmp[i];
++        }
++      xfree (tmp);
++
++      openp_dir_entry_clear (e);
++      e->path = xmalloc (dlen + 1);
++      memcpy (e->path, ds, dlen);
++      e->path[dlen] = '\0';
++      e->path_len = dlen;
++      e->path_hash = dh;
++      e->dev = dst.st_dev;
++      e->ino = dst.st_ino;
++      e->mtime = mtime;
++      e->hashes = table;
++      e->cap = cap;
++      e->valid = true;
++    }
++
++  uint64_t base_h = openp_fnv1a_update (14695981039346656037ULL, bs, blen);
++  if (NILP (suffixes))
++    return openp_hash_contains (e->hashes, e->cap, openp_fnv1a_finish (base_h));
++
++  for (Lisp_Object t = suffixes; CONSP (t); t = XCDR (t))
++    {
++      Lisp_Object sfx = XCAR (t);
++      uint64_t h = openp_fnv1a_finish (
++        openp_fnv1a_update (base_h, SSDATA (sfx), SBYTES (sfx)));
++      if (openp_hash_contains (e->hashes, e->cap, h))
++        return true;
++    }
++  return false;
++}
++#endif
++
+ int
+ openp (Lisp_Object path, Lisp_Object str, Lisp_Object suffixes,
+        Lisp_Object *storeptr, Lisp_Object predicate, bool newer,
+@@ -1806,7 +2090,15 @@
+     if (EQ (path, just_use_str))
+       filename = str;
+     else
+-      filename = Fexpand_file_name (str, XCAR (path));
++      {
++#if defined __linux__ || defined __unix__
++        if (!absolute
++            && (NILP (predicate) || EQ (predicate, Qt) || FIXNATP (predicate))
++            && !openp_dir_may_contain (XCAR (path), str, suffixes))
++          continue;
++#endif
++        filename = Fexpand_file_name (str, XCAR (path));
++      }
+     if (!complete_filename_p (filename))
+       /* If there are non-absolute elts in PATH (eg ".").  */
+       /* Of course, this could conceivably lose if luser sets
+@@ -3467,20 +3759,40 @@
+ 	  ss->string = xrealloc (ss->string, ss->size);
+ 	}
+ 
+-      file_stream instream = infile->stream;
+-      ss->position = (file_tell (instream) - infile->lookahead);
++      if (infile->mem_base)
++        {
++          ss->position = (infile->mem_cur - infile->mem_base) - infile->lookahead;
++          ptrdiff_t i = 0;
++          for (int n = min (nskip, infile->lookahead); n > 0; n--)
++            ss->string[i++] = infile->buf[--infile->lookahead];
++          ptrdiff_t want = nskip - i;
++          ptrdiff_t avail = infile->mem_end - infile->mem_cur;
++          ptrdiff_t take = min (want, avail);
++          if (take > 0)
++            {
++              memcpy (ss->string + i, infile->mem_cur, take);
++              infile->mem_cur += take;
++              i += take;
++            }
++          ss->length = i;
++        }
++      else
++        {
++          file_stream instream = infile->stream;
++          ss->position = (file_tell (instream) - infile->lookahead);
+ 
+-      /* Copy that many bytes into the saved string.  */
+-      ptrdiff_t i = 0;
+-      int c = 0;
+-      for (int n = min (nskip, infile->lookahead); n > 0; n--)
+-	ss->string[i++] = c = infile->buf[--infile->lookahead];
+-      block_input ();
+-      for (; i < nskip && c >= 0; i++)
+-	ss->string[i] = c = file_get_char (instream);
+-      unblock_input ();
++          /* Copy that many bytes into the saved string.  */
++          ptrdiff_t i = 0;
++          int c = 0;
++          for (int n = min (nskip, infile->lookahead); n > 0; n--)
++            ss->string[i++] = c = infile->buf[--infile->lookahead];
++          block_input ();
++          for (; i < nskip && c >= 0; i++)
++            ss->string[i] = c = file_get_char (instream);
++          unblock_input ();
+ 
+-      ss->length = i;
++          ss->length = i;
++        }
+     }
+   else
+     /* Skip that many bytes.  */

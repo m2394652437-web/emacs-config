@@ -1,0 +1,21 @@
+;;; text-compare.el --- Differential multibyte and detection tests -*- lexical-binding: t; -*-
+(random "marker-utf8")
+(dolist (unit (list "普通中文行\n" "aκ中😀\r\n" (string #x3fffff #x200000 #x3fff80 ?a ?中)
+                    (concat (make-string 130 ?x) "😀")))
+  (with-temp-buffer
+    (dotimes (_ 4000) (insert unit))
+    (dotimes (_ 8)
+      (goto-char (1+ (random (buffer-size))))
+      (insert "中")
+      (dotimes (_ 500)
+        (let ((p (1+ (random (buffer-size))))
+              (b (1+ (random (1- (position-bytes (point-max)))))))
+          (princ (format "%d %d\n" (position-bytes p) (byte-to-position b))))))))
+(let ((sample (encode-coding-string (apply #'concat (make-list 40 "Aλ中😀\r\n")) 'utf-8-unix)))
+  (dotimes (i 512)
+    (let ((s (copy-sequence sample)))
+      (aset s (random (length s)) (% i 256))
+      (setq s (substring s 0 (- (length s) (% i 33))))
+      (princ (format "%S %s\n" (detect-coding-string s)
+                     (secure-hash 'sha256 (encode-coding-string
+                                           (decode-coding-string s 'undecided) 'utf-8-emacs)))))))

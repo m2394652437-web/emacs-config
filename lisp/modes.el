@@ -1,4 +1,15 @@
-;;; -*- lexical-binding: t; -*-
+;;; modes.el --- 各语言的 major mode 与 cargo 集成  -*- lexical-binding: t; -*-
+;;
+;; 语言相关的重大配置在 programming.el；这里只负责装 mode、关联扩展名，
+;; 以及 cargo-mode 的 comint 行为。
+
+;;; Code:
+
+(defvar cargo-mode-use-comint)
+(defvar cargo-mode--last-command)
+(declare-function cargo-mode--start-cmd "cargo-mode" (name cmd project-root))
+(declare-function cargo-mode-last-command "cargo-mode" ())
+
 (use-package glsl-mode
   :defer t)
 
@@ -28,7 +39,7 @@
                             (string-prefix-p project-root
                                              (file-truename buffer-file-name)))))
                     (setq cargo-mode--last-command (list name cmd project-root))
-                    (when-let ((buf (get-buffer buffer-name)))
+                    (when-let* ((buf (get-buffer buffer-name)))
                       (kill-buffer buf))
                     (compile cmd t)
                     (with-current-buffer "*compilation*"
@@ -49,5 +60,12 @@
 
 ;;(require 'simpc-mode)
 ;; (add-to-list 'auto-mode-alist '("\\.[hc]?\\'" . simpc-mode))
+
+(use-package textui
+  :straight (:type git :host github :repo "yibie/textui"))
+
+(use-package md-mode
+  :straight (:type git :host github :repo "yibie/md-mode")
+  :mode ("\\.md\\'" . md-mode))
 
 (provide 'modes)

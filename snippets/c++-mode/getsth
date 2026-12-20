@@ -1,0 +1,5 @@
+# -*- mode: snippet -*-
+# name: getsth
+# key: get
+# --
+$1 get_$2() const {return ${2:attribute};}

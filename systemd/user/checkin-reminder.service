@@ -1,0 +1,6 @@
+[Unit]
+Description=Send a Checkin desktop reminder
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/notify-send --urgency=critical --app-name=Checkin "签到提醒" "记得填写今天的签到记录。"

@@ -5,3 +5,12 @@
 *\*
 
 privacy.el
+/auto-saves/
+
+/.cache/org-latex/
+
+/.perf-build/
+
+/eln-cache/
+/native/org-parser/*.a
+/native/org-parser/*.so

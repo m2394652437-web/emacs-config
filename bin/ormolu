@@ -1,0 +1,8 @@
+#!/bin/sh
+# ormolu as shipped inside the local Haskell Language Server bundle
+# (/home/mm/.local/opt/haskell-language-server).  Those binaries were built
+# with RUNPATH=/usr/lib, but their shared libraries actually live in the
+# bundle's usr/lib, so point the dynamic loader at them before exec'ing.
+HLS_LIB=/home/mm/.local/opt/haskell-language-server/usr/lib
+exec env LD_LIBRARY_PATH="$HLS_LIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+     /home/mm/.local/opt/haskell-language-server/usr/bin/ormolu "$@"

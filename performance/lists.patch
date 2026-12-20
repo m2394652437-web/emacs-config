@@ -1,0 +1,66 @@
+--- a/src/fns.c
++++ b/src/fns.c
+@@ -115,6 +115,13 @@
+ list_length (Lisp_Object list)
+ {
+   ptrdiff_t i = 0;
++  /* Bound unchecked traversal as in Fnthcdr.  The remaining suffix
++     still uses the standard cycle detector.  */
++  for (int left = 32; left && CONSP (list); --left)
++    {
++      i++;
++      list = XCDR (list);
++    }
+   FOR_EACH_TAIL (list)
+     i++;
+   CHECK_LIST_END (list, list);
+@@ -1909,6 +1916,14 @@
+   (Lisp_Object elt, Lisp_Object list)
+ {
+   Lisp_Object tail = list;
++  /* Bound unchecked traversal as in Fnthcdr.  The remaining suffix
++     still uses the standard cycle detector.  */
++  for (int left = 32; left && CONSP (tail); --left)
++    {
++      if (EQ (XCAR (tail), elt))
++        return tail;
++      tail = XCDR (tail);
++    }
+   FOR_EACH_TAIL (tail)
+     if (EQ (XCAR (tail), elt))
+       return tail;
+@@ -1965,6 +1980,15 @@
+   (Lisp_Object key, Lisp_Object alist)
+ {
+   Lisp_Object tail = alist;
++  /* Bound unchecked traversal as in Fnthcdr.  The remaining suffix
++     still uses the standard cycle detector.  */
++  for (int left = 32; left && CONSP (tail); --left)
++    {
++      Lisp_Object pair = XCAR (tail);
++      if (CONSP (pair) && EQ (XCAR (pair), key))
++        return pair;
++      tail = XCDR (tail);
++    }
+   FOR_EACH_TAIL (tail)
+     if (CONSP (XCAR (tail)) && EQ (XCAR (XCAR (tail)), key))
+       return XCAR (tail);
+@@ -2634,6 +2658,18 @@
+ plist_get (Lisp_Object plist, Lisp_Object prop)
+ {
+   Lisp_Object tail = plist;
++  /* Bound unchecked traversal as in Fnthcdr.  The remaining suffix
++     still uses the standard cycle detector.  */
++  for (int left = 32; left && CONSP (tail); --left)
++    {
++      Lisp_Object value = XCDR (tail);
++      if (!CONSP (value))
++        return Qnil;
++      if (EQ (XCAR (tail), prop))
++        return XCAR (value);
++      tail = value;
++      tail = XCDR (tail);
++    }
+   FOR_EACH_TAIL_SAFE (tail)
+     {
+       if (! CONSP (XCDR (tail)))

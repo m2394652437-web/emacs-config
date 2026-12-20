@@ -1,0 +1,12 @@
+# -*- mode: snippet -*-
+# name: func help
+# key: funhelp
+# --
+"""$1
+    
+Args:
+    $2
+    
+Returns:
+    $3
+"""

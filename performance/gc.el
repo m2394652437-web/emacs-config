@@ -1,0 +1,20 @@
+;;; gc.el --- Simulate edit bursts separated by idle periods -*- lexical-binding: t; -*-
+(my/restore-gc-threshold)
+(with-temp-buffer
+  (org-mode)
+  (insert "* Notes\n")
+  (garbage-collect)
+  (let ((initial gcs-done) (idle 0) (start gc-elapsed) samples)
+    (dotimes (_ 40)
+      (dotimes (i 100)
+        (let ((before (float-time)))
+          (insert "x")
+          (org-element-context)
+          (when (= i 99) (insert "\n"))
+          (push (* 1000 (- (float-time) before)) samples)))
+      (when (and (getenv "IDLE") (my/idle-gc))
+        (setq idle (1+ idle))))
+    (setq samples (sort samples #'>))
+    (princ (format "active=%d idle=%d gc=%.3fs max=%.2fms p99=%.3fms\n"
+                   (- gcs-done initial idle) idle (- gc-elapsed start)
+                   (car samples) (nth 40 samples)))))

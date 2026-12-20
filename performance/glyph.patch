@@ -1,0 +1,59 @@
+--- a/src/ftcrfont.c
++++ b/src/ftcrfont.c
+@@ -47,6 +47,14 @@
+ #define BLUE_FROM_ULONG(color)	((color) & 0xff)
+ #endif
+ 
++/* Cache successful scalar mappings only.  Each cache belongs to one
++   scaled font and dies with it.  Shaping still goes through HarfBuzz.  */
++struct ftcr_cached_font
++{
++  struct font_info info;
++  struct { int character; unsigned glyph; } mapping[512];
++};
++
+ #define METRICS_NCOLS_PER_ROW	(128)
+ 
+ enum metrics_status
+@@ -199,7 +207,7 @@
+       return Qnil;
+     }
+ 
+-  font_object = font_build_object (VECSIZE (struct font_info),
++  font_object = font_build_object (VECSIZE (struct ftcr_cached_font),
+ 				   AREF (entity, FONT_TYPE_INDEX),
+ 				   entity, size);
+   ASET (font_object, FONT_FILE_INDEX, filename);
+@@ -214,6 +222,8 @@
+   font->encoding_charset = font->repertory_charset = -1;
+ 
+   ftcrfont_info = (struct font_info *) font;
++  struct ftcr_cached_font *cached = (struct ftcr_cached_font *) font;
++  memset (cached->mapping, 0, sizeof cached->mapping);
+   ftcrfont_info->cr_scaled_font = scaled_font;
+ 
+   /* This means that there's no need of transformation.  */
+@@ -385,6 +395,10 @@
+ ftcrfont_encode_char (struct font *font, int c)
+ {
+   struct font_info *ftcrfont_info = (struct font_info *) font;
++  struct ftcr_cached_font *cached = (struct ftcr_cached_font *) font;
++  unsigned slot = (unsigned) c % ARRAYELTS (cached->mapping);
++  if (cached->mapping[slot].character == c && c != 0)
++    return cached->mapping[slot].glyph;
+   unsigned code = FONT_INVALID_CODE;
+   unsigned char utf8[MAX_MULTIBYTE_LENGTH];
+   int utf8len = CHAR_STRING (c, utf8);
+@@ -401,7 +415,11 @@
+       if (glyphs != &stack_glyph)
+ 	cairo_glyph_free (glyphs);
+       else if (stack_glyph.index)
+-	code = stack_glyph.index;
++        {
++          code = stack_glyph.index;
++          cached->mapping[slot].character = c;
++          cached->mapping[slot].glyph = code;
++        }
+     }
+ 
+   return code;

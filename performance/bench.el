@@ -1,0 +1,17 @@
+;;; bench.el --- Local throughput comparisons -*- lexical-binding: t; -*-
+(require 'benchmark)
+(setq gc-cons-threshold (* 128 1024 1024))
+(defun perf-measure (label fn)
+  (let (times)
+    (funcall fn)
+    (dotimes (_ 5)
+      (garbage-collect)
+      (push (car (benchmark-call fn 1)) times))
+    (princ (format "%s %.3f ms\n" label (* 1000 (nth 2 (sort times #'<)))))))
+(with-temp-buffer
+  (let ((chunk (make-string 79 ?a)))
+    (dotimes (_ 150000) (insert chunk "\n")))
+  (perf-measure "forward-line" (lambda () (dotimes (_ 15) (goto-char 1) (forward-line 140000))))
+  (perf-measure "line-number-at-pos" (lambda () (dotimes (_ 15) (line-number-at-pos (point-max)))))
+  (perf-measure "search" (lambda () (dotimes (_ 10) (goto-char 1) (search-forward "abc" nil t))))
+  (perf-measure "edits" (lambda () (dotimes (_ 50000) (insert "文") (delete-char -1)))))

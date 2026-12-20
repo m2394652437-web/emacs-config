@@ -1,0 +1,22 @@
+;;; scroll.el --- Measure completed Emacs redisplays -*- lexical-binding: t; -*-
+(setq inhibit-startup-screen t gc-cons-threshold 134217728)
+(run-at-time
+ 0.3 nil
+ (lambda ()
+   (switch-to-buffer (get-buffer-create "scroll-test"))
+   (setq mode-line-format nil cursor-type nil truncate-lines t)
+   (dotimes (i 4000)
+     (insert (format "%06d   " i) (make-string 110 (+ 65 (% i 26))) "\n"))
+   (goto-char 1)
+   (recenter 0)
+   (redisplay t)
+   (let (times)
+     (dotimes (_ 5)
+       (let ((start (float-time)))
+         (dotimes (i 200)
+           (if (< i 100) (scroll-up 1) (scroll-down 1))
+           (redisplay t))
+         (push (- (float-time) start) times)))
+     (write-region (format "%S %S %S\n" (window-start) (point) (sort times #'<))
+                   nil (getenv "SCROLL_RESULT") nil 'silent))
+   (kill-emacs)))

@@ -1,0 +1,126 @@
+--- /dev/null
++++ b/src/block-newlines.h
+@@ -0,0 +1,11 @@
++/* Count newline bytes in a contiguous 32-byte block.  */
++#ifdef __AVX2__
++# include <immintrin.h>
++static inline int
++block_newlines (const unsigned char *p)
++{
++  __m256i v = _mm256_loadu_si256 ((const __m256i *) p);
++  return __builtin_popcount (_mm256_movemask_epi8 (
++    _mm256_cmpeq_epi8 (v, _mm256_set1_epi8 ('\n'))));
++}
++#endif
+--- a/src/search.c
++++ b/src/search.c
+@@ -20,6 +20,7 @@
+ 
+ 
+ #include <config.h>
++#include "block-newlines.h"
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -695,6 +696,11 @@
+   else
+     cache_buffer = current_buffer;
+ 
++#ifdef __AVX2__
++  /* Avoid building per-line cache entries during bulk navigation.  */
++  if (count > 256 || count < -256)
++    newline_cache = NULL;
++#endif
+   if (counted)
+     *counted = count;
+ 
+@@ -796,6 +802,21 @@
+ 	  ptrdiff_t base = start_byte - lim_byte;
+ 	  ptrdiff_t cursor, next;
+ 
++#ifdef __AVX2__
++          /* Stay on this side of the gap.  Leave the target block
++             to the scalar loop for exact byte and character positions.  */
++          if (!newline_cache && count > +32)
++            while (base <= -32)
++              {
++                int n = block_newlines (lim_addr + base);
++                if (count <= +n)
++                  break;
++                count -= n;
++                base += 32;
++                if (allow_quit && (base & 65535) < 32)
++                  maybe_quit ();
++              }
++#endif
+ 	  for (cursor = base; cursor < 0; cursor = next)
+ 	    {
+               /* The dumb loop.  */
+@@ -905,6 +926,21 @@
+ 	  ptrdiff_t base = start_byte - ceiling_byte;
+ 	  ptrdiff_t cursor, prev;
+ 
++#ifdef __AVX2__
++          /* Stay on this side of the gap.  Leave the target block
++             to the scalar loop for exact byte and character positions.  */
++          if (!newline_cache && count < -32)
++            while (base >= 32)
++              {
++                int n = block_newlines (ceiling_addr + base - 32);
++                if (count >= -n)
++                  break;
++                count += n;
++                base -= 32;
++                if (allow_quit && (base & 65535) < 32)
++                  maybe_quit ();
++              }
++#endif
+ 	  for (cursor = base; 0 < cursor; cursor = prev)
+             {
+ 	      unsigned char *nl = memrchr (ceiling_addr, '\n', cursor);
+--- a/src/xdisp.c
++++ b/src/xdisp.c
+@@ -466,6 +466,7 @@
+    `buffer_posn_from_coords' in dispnew.c for how this is handled.  */
+ 
+ #include <config.h>
++#include "block-newlines.h"
+ #include <stdlib.h>
+ #include <limits.h>
+ #include <math.h>
+@@ -29870,6 +29871,17 @@
+ 	  ceiling = min (limit_byte - 1, ceiling);
+ 	  ceiling_addr = BYTE_POS_ADDR (ceiling) + 1;
+ 	  base = (cursor = BYTE_POS_ADDR (start_byte));
++#ifdef __AVX2__
++          if (!selective_display && count > +32)
++            while (ceiling_addr - cursor >= 32)
++              {
++                int n = block_newlines (cursor);
++                if (count <= +n)
++                  break;
++                count -= n;
++                cursor += 32;
++              }
++#endif
+ 
+ 	  do
+ 	    {
+@@ -29910,6 +29922,17 @@
+ 	  ceiling = max (limit_byte, ceiling);
+ 	  ceiling_addr = BYTE_POS_ADDR (ceiling);
+ 	  base = (cursor = BYTE_POS_ADDR (start_byte - 1) + 1);
++#ifdef __AVX2__
++          if (!selective_display && count < -32)
++            while (cursor - ceiling_addr >= 32)
++              {
++                int n = block_newlines (cursor - 32);
++                if (count >= -n)
++                  break;
++                count += n;
++                cursor -= 32;
++              }
++#endif
+ 	  while (true)
+ 	    {
+ 	      if (selective_display)

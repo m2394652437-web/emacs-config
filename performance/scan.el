@@ -1,0 +1,16 @@
+;;; scan.el --- Time full excerpt scans of large buffers -*- lexical-binding: t; -*-
+(dolist (kind '(plain incomplete late dense))
+  (with-temp-buffer
+    (if (eq kind 'dense)
+        (dotimes (_ 1000) (insert "<<tag>>正文<<end>>\n"))
+      (let ((chunk (make-string 1000 ?a)))
+        (dotimes (_ 5000)
+          (insert chunk (if (eq kind 'incomplete) " << x\n" "\n"))))
+      (when (eq kind 'late) (insert "<<tag>>正文<<end>>\n")))
+    (let (times)
+      (dotimes (_ 7)
+        (garbage-collect)
+        (let ((start (float-time)))
+          (my/org-refresh-tagged-markers)
+          (push (* 1000 (- (float-time) start)) times)))
+      (princ (format "%s %.3f ms\n" kind (nth 3 (sort times #'<)))))))

@@ -1,0 +1,71 @@
+--- a/src/search.c
++++ b/src/search.c
+@@ -1880,6 +1880,12 @@
+ 	}
+     }
+ 
++#ifdef __AVX2__
++  /* The terminal byte and its case equivalents get zero strides.  */
++  int terminal = base_pat[dirlen - direction];
++  int alternate = terminal;
++  bool vector_scan = len_byte <= 32;
++#endif
+   i = 0;
+   while (i != dirlen)
+     {
+@@ -1938,6 +1944,14 @@
+ 		  if (ch == starting_ch)
+ 		    break;
+ 		  BM_tab[j] = dirlen - i;
++#ifdef __AVX2__
++                  if (i == dirlen && j != terminal)
++                    {
++                      if (alternate != terminal && alternate != j)
++                        vector_scan = false;
++                      alternate = j;
++                    }
++#endif
+ 		}
+ 	    }
+ 	}
+@@ -1955,6 +1969,10 @@
+ 	 for that character if the last character had been
+ 	 different.  */
+     }
++#ifdef __AVX2__
++  __m256i a = _mm256_set1_epi8 (terminal);
++  __m256i b = _mm256_set1_epi8 (alternate);
++#endif
+   pos_byte += dirlen - ((direction > 0) ? direction : 0);
+   /* loop invariant - POS_BYTE points at where last char (first
+      char if reverse) of pattern would align in a possible match.  */
+@@ -2001,6 +2019,29 @@
+ 	  /* In this loop, pos + cursor - p2 is the surrogate for pos.  */
+ 	  while (1)		/* use one cursor setting as long as i can */
+ 	    {
++#ifdef __AVX2__
++              /* LIMIT already accounts for the gap and search bounds.
++                 Leave a scalar tail and use the existing match verifier.  */
++              if (vector_scan)
++                while ((p_limit - cursor) * direction >= 32)
++                  {
++                    unsigned char *block = direction > 0 ? cursor : cursor - 31;
++                    __m256i v = _mm256_loadu_si256 ((const __m256i *) block);
++                    unsigned mask = _mm256_movemask_epi8 (
++                      _mm256_or_si256 (_mm256_cmpeq_epi8 (v, a),
++                                       _mm256_cmpeq_epi8 (v, b)));
++                    if (mask)
++                      {
++                        if (__builtin_popcount (mask) > 8)
++                          vector_scan = false;
++                        cursor = block + (direction > 0
++                                          ? __builtin_ctz (mask)
++                                          : 31 - __builtin_clz (mask));
++                        goto hit;
++                      }
++                    cursor += 32 * direction;
++                  }
++#endif
+ 	      if (direction > 0) /* worth duplicating */
+ 		{
+ 		  while (cursor <= p_limit)

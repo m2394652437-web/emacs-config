@@ -1,0 +1,62 @@
+--- a/src/ftcrfont.c
++++ b/src/ftcrfont.c
+@@ -52,7 +52,10 @@
+ struct ftcr_cached_font
+ {
+   struct font_info info;
+-  struct { int character; unsigned glyph; } mapping[512];
++  /* Keep common Latin characters separate from colliding CJK codes.
++     Each BMP entry stores the complete character and a nonzero glyph.  */
++  uint32_t bmp[256 + 4096];
++  struct { int character; unsigned glyph; } mapping[128];
+ };
+ 
+ #define METRICS_NCOLS_PER_ROW	(128)
+@@ -223,6 +226,7 @@
+ 
+   ftcrfont_info = (struct font_info *) font;
+   struct ftcr_cached_font *cached = (struct ftcr_cached_font *) font;
++  memset (cached->bmp, 0, sizeof cached->bmp);
+   memset (cached->mapping, 0, sizeof cached->mapping);
+   ftcrfont_info->cr_scaled_font = scaled_font;
+ 
+@@ -396,9 +400,20 @@
+ {
+   struct font_info *ftcrfont_info = (struct font_info *) font;
+   struct ftcr_cached_font *cached = (struct ftcr_cached_font *) font;
+-  unsigned slot = (unsigned) c % ARRAYELTS (cached->mapping);
+-  if (cached->mapping[slot].character == c && c != 0)
+-    return cached->mapping[slot].glyph;
++  unsigned slot;
++  if ((unsigned) c <= UINT16_MAX)
++    {
++      slot = c < 256 ? c : 256 + (c % 4096);
++      uint32_t pair = cached->bmp[slot];
++      if (pair && (pair >> 16) == c)
++        return pair & UINT16_MAX;
++    }
++  else
++    {
++      slot = (unsigned) c % ARRAYELTS (cached->mapping);
++      if (cached->mapping[slot].character == c)
++        return cached->mapping[slot].glyph;
++    }
+   unsigned code = FONT_INVALID_CODE;
+   unsigned char utf8[MAX_MULTIBYTE_LENGTH];
+   int utf8len = CHAR_STRING (c, utf8);
+@@ -417,8 +432,13 @@
+       else if (stack_glyph.index)
+         {
+           code = stack_glyph.index;
+-          cached->mapping[slot].character = c;
+-          cached->mapping[slot].glyph = code;
++          if ((unsigned) c > UINT16_MAX)
++            {
++              cached->mapping[slot].character = c;
++              cached->mapping[slot].glyph = code;
++            }
++          else if (code <= UINT16_MAX)
++            cached->bmp[slot] = ((uint32_t) c << 16) | code;
+         }
+     }
+ 

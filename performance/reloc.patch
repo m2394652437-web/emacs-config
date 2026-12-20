@@ -1,0 +1,38 @@
+--- a/src/pdumper.c
++++ b/src/pdumper.c
+@@ -5510,6 +5510,35 @@
+ {
+   struct dump_reloc *r = dump_ptr (dump_base, header->dump_relocs[phase].offset);
+   dump_off nr_entries = header->dump_relocs[phase].nr_entries;
++#if USE_LSB_TAG && !defined ENABLE_CHECKING
++  /* A raw relocation adds a base.  For aligned Lisp pointers we can
++     fold the tag into that base.  Symbols are relative to lispsym.  */
++  if (phase == EARLY_RELOCS && sizeof (Lisp_Object) == sizeof (uintptr_t))
++    {
++      uintptr_t delta[1 << DUMP_RELOC_TYPE_BITS] = { 0 };
++      delta[RELOC_DUMP_TO_DUMP_PTR_RAW] = dump_base;
++      delta[RELOC_DUMP_TO_EMACS_PTR_RAW] = emacs_basis ();
++      for (int tag = 0; tag < 8; ++tag)
++        {
++          uintptr_t bias = tag == Lisp_Symbol ? -(uintptr_t) lispsym : tag;
++          delta[RELOC_DUMP_TO_DUMP_LV + tag] = dump_base + bias;
++          delta[RELOC_DUMP_TO_EMACS_LV + tag] = emacs_basis () + bias;
++        }
++      for (dump_off i = 0; i < nr_entries; ++i)
++        {
++          struct dump_reloc rel = r[i];
++          if (rel.type >= RELOC_NATIVE_COMP_UNIT && rel.type <= RELOC_BIGNUM)
++            dump_do_dump_relocation (dump_base, rel);
++          else
++            {
++              dump_off off = dump_reloc_get_offset (rel);
++              uintptr_t value = dump_read_word_from_dump (dump_base, off);
++              dump_write_word_to_dump (dump_base, off, value + delta[rel.type]);
++            }
++        }
++      return;
++    }
++#endif
+   for (dump_off i = 0; i < nr_entries; ++i)
+     dump_do_dump_relocation (dump_base, r[i]);
+ }

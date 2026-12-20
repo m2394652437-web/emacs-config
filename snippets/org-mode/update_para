@@ -1,0 +1,5 @@
+# -*- mode: snippet -*-
+# name: update para
+# key: uppara
+# --
+$\theta \leftarrow \theta - \alpha \nabla_{\theta} L(\theta)$

@@ -1,0 +1,280 @@
+--- a/src/pgtkterm.h
++++ b/src/pgtkterm.h
+@@ -415,6 +415,8 @@
+ #ifdef USE_CAIRO
+   /* Cairo drawing contexts.  */
+   cairo_t *cr_context, *cr_active;
++  uint64_t dirty_bands; /* One bit per 64 logical pixels vertically.  */
++  int draw_depth;
+   int cr_surface_desired_width, cr_surface_desired_height;
+   /* Cairo surface for double buffering */
+   cairo_surface_t *cr_surface_visible_bell;
+--- a/src/pgtkterm.c
++++ b/src/pgtkterm.c
+@@ -262,6 +262,68 @@
+   return Qt;
+ }
+ 
++/* Record a conservative superset of the outer Cairo clip. Nested
++   drawing inherits that clip. Unbounded operations invalidate all bands. */
++static cairo_t *pgtk_begin_bounded (struct frame *);
++
++static void
++pgtk_damage (struct frame *f, double top, double bottom)
++{
++  struct pgtk_output *out = FRAME_X_OUTPUT (f);
++  if (out->dirty_bands == UINT64_MAX)
++    return;
++  if (top < 0 || bottom >= 4096 || bottom <= top)
++    out->dirty_bands = UINT64_MAX;
++  else
++    out->dirty_bands |= ((UINT64_MAX << ((unsigned) top / 64))
++                         & (UINT64_MAX >> (63 - (unsigned) bottom / 64)));
++}
++
++static void
++pgtk_damage_clip (struct frame *f, cairo_t *cr)
++{
++  if (FRAME_X_OUTPUT (f)->draw_depth == 1
++      && FRAME_X_OUTPUT (f)->dirty_bands != UINT64_MAX)
++    {
++      double x1, y1, x2, y2;
++      cairo_clip_extents (cr, &x1, &y1, &x2, &y2);
++      pgtk_damage (f, y1, y2);
++    }
++}
++
++static void
++pgtk_submit_damage (struct frame *f)
++{
++  struct pgtk_output *out = FRAME_X_OUTPUT (f);
++  GtkWidget *widget = FRAME_GTK_WIDGET (f);
++  uint64_t bits = out->dirty_bands;
++  out->dirty_bands = 0;
++  if (!bits || bits == UINT64_MAX || out->cr_surface_visible_bell
++      || !gtk_widget_get_has_window (widget))
++    {
++      gtk_widget_queue_draw (widget);
++      return;
++    }
++  int width = gtk_widget_get_allocated_width (widget);
++  for (int y = 0; bits; )
++    {
++      if (!(bits & 1))
++        {
++          bits >>= 1;
++          y += 64;
++          continue;
++        }
++      int start = y;
++      do
++        {
++          bits >>= 1;
++          y += 64;
++        }
++      while (bits & 1);
++      gtk_widget_queue_draw_area (widget, 0, start, width, y - start);
++    }
++}
++
+ /* This is not a flip context in the same sense as gpu rendering
+    scenes, it only occurs when a new context was required due to a
+    resize or other fundamental change.  This is called when that
+@@ -275,6 +337,7 @@
+   block_input ();
+   if (cr != FRAME_CR_CONTEXT (f))
+     {
++      FRAME_X_OUTPUT (f)->dirty_bands = UINT64_MAX;
+       cairo_destroy (cr);
+ 
+       FRAME_CR_ACTIVE_CONTEXT (f)
+@@ -581,6 +644,7 @@
+   if (FRAME_X_OUTPUT (f)->cr_surface_visible_bell != NULL)
+     {
+       cairo_surface_destroy (FRAME_X_OUTPUT (f)->cr_surface_visible_bell);
++      FRAME_X_OUTPUT (f)->dirty_bands = UINT64_MAX;
+       FRAME_X_OUTPUT (f)->cr_surface_visible_bell = NULL;
+     }
+ 
+@@ -1279,6 +1343,7 @@
+ 	}
+       cairo_clip (cr);
+     }
++  pgtk_damage_clip (s->f, cr);
+ }
+ 
+ /* Set SRC's clipping for output of glyph string DST.  This is called
+@@ -1297,6 +1362,7 @@
+ 
+   cairo_rectangle (cr, src->x, src->y, src->width, src->height);
+   cairo_clip (cr);
++  pgtk_damage_clip (src->f, cr);
+ }
+ 
+ /* RIF:
+@@ -1354,7 +1420,9 @@
+ fill_background_by_face (struct frame *f, struct face *face, int x, int y,
+ 			 int width, int height)
+ {
+-  cairo_t *cr = pgtk_begin_cr_clip (f);
++  cairo_t *cr = pgtk_begin_bounded (f);
++  if (FRAME_X_OUTPUT (f)->draw_depth == 1)
++    pgtk_damage (f, y, (double) y + height);
+   double r, g, b, a;
+ 
+   cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
+@@ -2546,7 +2614,7 @@
+ 	   width += next->width, next = next->next)
+ 	if (next->first_glyph->type != IMAGE_GLYPH)
+ 	  {
+-	    cairo_t *cr = pgtk_begin_cr_clip (next->f);
++	    cairo_t *cr = pgtk_begin_bounded (next->f);
+ 	    pgtk_set_glyph_string_gc (next);
+ 	    pgtk_set_glyph_string_clipping (next, cr);
+ 	    if (next->first_glyph->type == STRETCH_GLYPH)
+@@ -2561,7 +2629,7 @@
+   /* Set up S->gc, set clipping and draw S.  */
+   pgtk_set_glyph_string_gc (s);
+ 
+-  cairo_t *cr = pgtk_begin_cr_clip (s->f);
++  cairo_t *cr = pgtk_begin_bounded (s->f);
+ 
+   /* Draw relief (if any) in advance for char/composition so that the
+      glyph string can be drawn over it.  */
+@@ -2900,7 +2968,7 @@
+ 
+   /* The foreground of cursor_gc is typically the same as the normal
+      background color, which can cause the cursor box to be invisible.  */
+-  cairo_t *cr = pgtk_begin_cr_clip (f);
++  cairo_t *cr = pgtk_begin_bounded (f);
+   pgtk_set_cr_source_with_color (f, FRAME_X_OUTPUT (f)->cursor_color, false);
+ 
+   /* When on R2L character, show cursor at the right edge of the
+@@ -2915,6 +2983,7 @@
+     }
+   /* Set clipping, draw the rectangle, and reset clipping again.  */
+   pgtk_clip_to_row (w, row, TEXT_AREA, cr);
++  pgtk_damage_clip (f, cr);
+   pgtk_draw_rectangle (f, FRAME_X_OUTPUT (f)->cursor_color,
+ 		       x, y, wd, h - 1, false);
+   pgtk_end_cr_clip (f);
+@@ -2959,7 +3028,7 @@
+       struct face *face = FACE_FROM_ID (f, cursor_glyph->face_id);
+       unsigned long color;
+ 
+-      cairo_t *cr = pgtk_begin_cr_clip (f);
++      cairo_t *cr = pgtk_begin_bounded (f);
+ 
+       /* If the glyph's background equals the color we normally draw
+          the bars cursor in, the bar cursor in its normal color is
+@@ -2972,6 +3041,7 @@
+ 	color = FRAME_X_OUTPUT (f)->cursor_color;
+ 
+       pgtk_clip_to_row (w, row, TEXT_AREA, cr);
++      pgtk_damage_clip (f, cr);
+ 
+       if (kind == BAR_CURSOR)
+ 	{
+@@ -3126,6 +3196,7 @@
+   cairo_t *cr;
+   cairo_surface_t *surface;	/* temporary surface */
+ 
++  FRAME_X_OUTPUT (f)->dirty_bands = UINT64_MAX;
+   if (pgtk_scroll_image (FRAME_CR_SURFACE (f), src_rect->x, src_rect->y,
+                          dst_rect->y, src_rect->width, src_rect->height))
+     return;
+@@ -3496,7 +3567,7 @@
+   if (!buffer_flipping_blocked_p ())
+     {
+       flip_cr_context (f);
+-      gtk_widget_queue_draw (FRAME_GTK_WIDGET (f));
++      pgtk_submit_damage (f);
+     }
+   unblock_input ();
+ }
+@@ -3688,10 +3759,11 @@
+   struct frame *f = XFRAME (WINDOW_FRAME (w));
+   struct face *face = p->face;
+ 
+-  cairo_t *cr = pgtk_begin_cr_clip (f);
++  cairo_t *cr = pgtk_begin_bounded (f);
+ 
+   /* Must clip because of partially visible lines.  */
+   pgtk_clip_to_row (w, row, ANY_AREA, cr);
++  pgtk_damage_clip (f, cr);
+ 
+   if (p->bx >= 0 && !p->overlay_p)
+     fill_background_by_face (f, face, p->bx, p->by, p->nx, p->ny);
+@@ -3842,6 +3914,7 @@
+   if (FRAME_X_OUTPUT (f)->cr_surface_visible_bell != NULL)
+     {
+       cairo_surface_destroy (FRAME_X_OUTPUT (f)->cr_surface_visible_bell);
++      FRAME_X_OUTPUT (f)->dirty_bands = UINT64_MAX;
+       FRAME_X_OUTPUT (f)->cr_surface_visible_bell = NULL;
+     }
+ 
+@@ -3923,7 +3996,8 @@
+      the first invocation.  (bug#77128) */
+   if (FRAME_X_OUTPUT (f)->cr_surface_visible_bell)
+     cairo_surface_destroy (FRAME_X_OUTPUT (f)->cr_surface_visible_bell);
+-  FRAME_X_OUTPUT (f)->cr_surface_visible_bell = surface;
++  FRAME_X_OUTPUT (f)->dirty_bands = UINT64_MAX;
++      FRAME_X_OUTPUT (f)->cr_surface_visible_bell = surface;
+ 
+   delay = make_timespec (0, 50 * 1000 * 1000);
+ 
+@@ -4899,7 +4973,7 @@
+ {
+   block_input ();
+   flip_cr_context (f);
+-  gtk_widget_queue_draw (FRAME_GTK_WIDGET (f));
++  pgtk_submit_damage (f);
+   unblock_input ();
+ }
+ 
+@@ -5073,7 +5147,9 @@
+ 		     int width, int height, bool respect_alpha_background)
+ {
+   cairo_t *cr;
+-  cr = pgtk_begin_cr_clip (f);
++  cr = pgtk_begin_bounded (f);
++  if (FRAME_X_OUTPUT (f)->draw_depth == 1)
++    pgtk_damage (f, y, (double) y + height);
+   pgtk_set_cr_source_with_color (f, color, respect_alpha_background);
+   cairo_rectangle (cr, x, y, width, height);
+   cairo_fill (cr);
+@@ -7496,7 +7572,9 @@
+ 
+   eassert (width > 0 && height > 0);
+ 
+-  cr = pgtk_begin_cr_clip (f);
++  cr = pgtk_begin_bounded (f);
++  if (FRAME_X_OUTPUT (f)->draw_depth == 1)
++    pgtk_damage (f, y, (double) y + height);
+   pgtk_set_cr_source_with_color (f, FRAME_X_OUTPUT (f)->background_color,
+ 				 true);
+   cairo_rectangle (cr, x, y, width, height);
+@@ -7622,6 +7700,15 @@
+ cairo_t *
+ pgtk_begin_cr_clip (struct frame *f)
+ {
++  if (!FRAME_X_OUTPUT (f)->draw_depth)
++    FRAME_X_OUTPUT (f)->dirty_bands = UINT64_MAX;
++  return pgtk_begin_bounded (f);
++}
++
++static cairo_t *
++pgtk_begin_bounded (struct frame *f)
++{
++  FRAME_X_OUTPUT (f)->draw_depth++;
+   cairo_t *cr = FRAME_CR_CONTEXT (f);
+ 
+   if (!cr)
+@@ -7646,6 +7733,7 @@
+ void
+ pgtk_end_cr_clip (struct frame *f)
+ {
++  FRAME_X_OUTPUT (f)->draw_depth--;
+   cairo_restore (FRAME_CR_CONTEXT (f));
+ }
+ 

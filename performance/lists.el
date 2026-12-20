@@ -1,0 +1,13 @@
+;;; lists.el --- Batch timings for absent keys, in milliseconds -*- lexical-binding: t; -*-
+(require 'benchmark)
+(garbage-collect)
+(setq gc-cons-threshold most-positive-fixnum)
+(dolist (size '(4 24 256))
+  (let ((xs (number-sequence 1 size))
+        (pairs (mapcar #'list (number-sequence 1 size)))
+        (props (make-list (* 2 size) :x))
+        (n (if (> size 32) 30000 300000)))
+    (dolist (fn (list (lambda () (length xs)) (lambda () (memq nil xs))
+                      (lambda () (assq nil pairs)) (lambda () (plist-get props :y))))
+      (princ (format "%.2f " (* 1000 (car (benchmark-call fn n))))))))
+(terpri)

@@ -1,0 +1,56 @@
+--- a/src/pgtkterm.c
++++ b/src/pgtkterm.c
+@@ -3083,6 +3083,42 @@
+ 
+ }
+ 
++/* For an unscaled image backing store, vertical scrolls can move
++   rows in place.  All other surfaces retain Cairo's clipping and scaling.  */
++static bool
++pgtk_scroll_image (cairo_surface_t *surface, int x, int from, int to,
++                   int width, int height)
++{
++  if (cairo_surface_get_type (surface) != CAIRO_SURFACE_TYPE_IMAGE
++      || cairo_image_surface_get_format (surface) != CAIRO_FORMAT_ARGB32
++      || x < 0 || from < 0 || to < 0 || width <= 0 || height <= 0
++      || width > cairo_image_surface_get_width (surface) - x
++      || height > cairo_image_surface_get_height (surface) - max (from, to))
++    return false;
++
++  double sx, sy, ox, oy;
++  cairo_surface_get_device_scale (surface, &sx, &sy);
++  cairo_surface_get_device_offset (surface, &ox, &oy);
++  if (sx != 1 || sy != 1 || ox != 0 || oy != 0)
++    return false;
++
++  cairo_surface_flush (surface);
++  unsigned char *data = cairo_image_surface_get_data (surface);
++  ptrdiff_t stride = cairo_image_surface_get_stride (surface);
++  if (!data || stride <= 0)
++    return false;
++
++  /* Copy bottom-up when scrolling down to avoid overwriting source rows.  */
++  for (int n = 0; n < height; n++)
++    {
++      int row = to > from ? height - 1 - n : n;
++      memmove (data + (to + row) * stride + 4 * x,
++               data + (from + row) * stride + 4 * x, 4 * width);
++    }
++  cairo_surface_mark_dirty_rectangle (surface, x, to, width, height);
++  return true;
++}
++
+ static void
+ pgtk_copy_bits (struct frame *f, cairo_rectangle_t *src_rect,
+ 		cairo_rectangle_t *dst_rect)
+@@ -3090,6 +3126,10 @@
+   cairo_t *cr;
+   cairo_surface_t *surface;	/* temporary surface */
+ 
++  if (pgtk_scroll_image (FRAME_CR_SURFACE (f), src_rect->x, src_rect->y,
++                         dst_rect->y, src_rect->width, src_rect->height))
++    return;
++
+   surface
+     = cairo_surface_create_similar (FRAME_CR_SURFACE (f),
+ 				    CAIRO_CONTENT_COLOR_ALPHA,

@@ -1,0 +1,5 @@
+# -*- mode: snippet -*-
+# name: #pragam
+# key: pra
+# --
+#pragma once

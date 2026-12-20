@@ -1,0 +1,17 @@
+--- a/src/fileio.c
++++ b/src/fileio.c
+@@ -407,9 +407,11 @@
+ 	  if (SYMBOLP (handler))
+ 	    operations = Fget (handler, Qoperations);
+ 
+-	  if (STRINGP (string)
+-	      && (match_pos = fast_string_match (string, filename)) > pos
+-	      && (NILP (operations) || ! NILP (Fmemq (operation, operations))))
++          /* Most load-path probes cannot use compression or encryption
++             handlers.  Check applicability before matching their regexps.  */
++          if (STRINGP (string)
++              && (NILP (operations) || !NILP (Fmemq (operation, operations)))
++              && (match_pos = fast_string_match (string, filename)) > pos)
+ 	    {
+ 	      Lisp_Object tem;
+ 

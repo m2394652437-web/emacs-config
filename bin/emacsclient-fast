@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -eu
+root=$(dirname "$(realpath "$0")")/..
+export PATH="$HOME/.local/bin:$PATH"
+exec "$root/.perf-build/lists-build/lib-src/emacsclient" "$@"

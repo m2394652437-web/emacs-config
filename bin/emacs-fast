@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -eu
+cfg=$(dirname "$(realpath "$0")")/..
+root=$cfg/.perf-build/lists-build
+user_image=$root/src/user-full.pdmp
+image=$root/src/preload.pdmp
+# Keep clean sessions, explicit dump selection and batch jobs unchanged.
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    -Q|-q|--quick|--no-init-file|--bare-bones|--batch|-batch|--dump-file*|--no-site-file|--init-directory*)
+      exec "$root/src/emacs" "$@" ;;
+  esac
+done
+
+user_dump_fresh=false
+if [[ -r $user_image && $user_image -nt $root/src/emacs ]]; then
+  user_dump_fresh=true
+  for f in "$cfg/init.el" "$cfg/early-init.el" "$cfg/custom.el" \
+           "$cfg/performance/dump-user.sh" \
+           "$cfg/performance/preload.el" \
+           "$cfg/straight/build" \
+           "$cfg/native/org-parser/parser.rs" \
+           "$cfg/native/org-parser/shim.c" \
+           "$cfg/native/org-parser/org_parser.so" \
+           "$cfg"/lisp/*.el; do
+    if [[ -e $f && $f -nt $user_image ]]; then
+      user_dump_fresh=false
+      break
+    fi
+  done
+fi
+
+if $user_dump_fresh; then
+  exec "$root/src/emacs" --dump-file="$user_image" "$@"
+fi
+
+# Config or native source changed: rebuild snapshot in the background (locked, atomic mv)
+# and use preload.pdmp right now so edits take effect immediately with zero wait.
+lockdir=/tmp/emacs-user-dump.lock
+if mkdir "$lockdir" 2>/dev/null; then
+  nohup bash -c '
+    trap "rmdir \"$1\"" EXIT
+    cfg=$2
+    so="$cfg/native/org-parser/org_parser.so"
+    if [[ "$cfg/native/org-parser/parser.rs" -nt "$so" || "$cfg/native/org-parser/shim.c" -nt "$so" ]]; then
+      bash "$cfg/native/org-parser/build.sh"
+    fi
+    bash "$cfg/performance/dump-user.sh" lists
+  ' _ "$lockdir" "$cfg" >/tmp/emacs-user-dump.log 2>&1 </dev/null &
+fi
+
+if [[ -r $image && $image -nt $root/src/emacs ]]; then
+  exec "$root/src/emacs" --dump-file="$image" "$@"
+fi
+exec "$root/src/emacs" "$@"
